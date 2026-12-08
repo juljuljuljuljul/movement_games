@@ -315,6 +315,7 @@
         <button class="choice-btn" data-mode="saber">&#9876;&#65039;<span>Lightsaber</span></button>
         <button class="choice-btn" data-mode="paint">&#127912;<span>Color Paint</span></button>
         <button class="choice-btn" data-mode="ocean">&#128032;<span>Fish Tank</span></button>
+        <button class="choice-btn" data-mode="hanukkah">&#128367;<span>Light the Menorah</span></button>
       </div>
     </div>
 
@@ -440,6 +441,7 @@ const HINTS = {
   saber: 'Move your hands to swing your lightsabers!',
   paint: 'Move your hands to paint the whole screen with color!',
   ocean: 'Blow bubbles, shoo fish with your hands and feet, or open your mouth to eat one!',
+  hanukkah: 'Carry the flame in your hand — touch each candle to light it! Bring both hands together for a bigger flame.',
 };
 
 /* ---------- landmark indices ---------- */
@@ -1226,6 +1228,335 @@ function drawOcean(pts, tips, dt, now) {
   }
 }
 
+/* ---------- hanukkah: light the menorah ---------- */
+const MENORAH_CANDLES = 9; // 8 + shamash in the middle
+let candles = [];
+let menorahWinShown = false;
+let flamePos = [null, null]; // smoothed per-hand flame anchor (left, right)
+let flameSeen = [0, 0]; // per-hand flame confidence (0..1): ramps up while tracked, decays while lost
+let handsTogether = false; // true while the two flames are merged into one big one
+
+function initCandles() {
+  candles = [];
+  menorahWinShown = false;
+  for (let i = 0; i < MENORAH_CANDLES; i++) {
+    candles.push({ lit: false });
+  }
+}
+
+function menorahLayout() {
+  const centerX = cssW / 2;
+  const baseY = cssH * 0.74;
+  const spacing = Math.min(cssW * 0.09, 72);
+  const height = Math.min(cssH * 0.18, 130);
+  const positions = [];
+  for (let i = 0; i < MENORAH_CANDLES; i++) {
+    const isShamash = i === 4;
+    const x = centerX + (i - 4) * spacing;
+    const h = isShamash ? height * 1.3 : height;
+    positions.push({ x, baseY, tipY: baseY - h, isShamash });
+  }
+  return { positions, centerX, baseY, spacing };
+}
+
+function goldGradient(x0, y0, x1, y1) {
+  const g = ctx.createLinearGradient(x0, y0, x1, y1);
+  g.addColorStop(0, '#fff3c4');
+  g.addColorStop(0.35, '#f6ad28');
+  g.addColorStop(0.6, '#b4650a');
+  g.addColorStop(0.8, '#f6ad28');
+  g.addColorStop(1, '#fff3c4');
+  return g;
+}
+
+function drawMenorahBody(layout) {
+  const { positions, centerX, baseY, spacing } = layout;
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.4)';
+  ctx.shadowBlur = 8;
+
+  const maxRadius = Math.abs(positions[0].x - centerX);
+  const depthRatio = 0.4; // flattens the arcs so the dip stays modest
+  const maxDepth = maxRadius * depthRatio;
+  const armColor = goldGradient(centerX - maxRadius, baseY, centerX + maxRadius, baseY + maxDepth);
+  const armWidth = Math.max(7, spacing * 0.15);
+
+  // classic nested arches, all sharing the same center point — each candle at
+  // the top of its own arc, dipping down to meet the central post (further
+  // out candles attach deeper), the way a real arm physically holds a candle
+  // up from below. Flattened ellipses, not true circles, keep the dip modest.
+  ctx.strokeStyle = armColor;
+  ctx.lineWidth = armWidth;
+  ctx.lineCap = 'round';
+  for (const p of positions) {
+    if (p.isShamash) continue;
+    const r = Math.abs(p.x - centerX);
+    ctx.beginPath();
+    if (p.x < centerX) ctx.ellipse(centerX, baseY, r, r * depthRatio, 0, Math.PI, 0.5 * Math.PI, true);
+    else ctx.ellipse(centerX, baseY, r, r * depthRatio, 0, 0, 0.5 * Math.PI, false);
+    ctx.stroke();
+  }
+
+  // central spine, poking up slightly above the row, down through the pedestal
+  const footY = baseY + maxDepth + 60;
+  ctx.lineWidth = armWidth * 1.1;
+  ctx.beginPath();
+  ctx.moveTo(centerX, baseY - 10);
+  ctx.lineTo(centerX, footY - 18);
+  ctx.stroke();
+
+  // pedestal stem + foot
+  const stemW = 18;
+  ctx.fillStyle = armColor;
+  ctx.beginPath();
+  ctx.moveTo(centerX - stemW / 2, footY - 30);
+  ctx.lineTo(centerX - stemW * 0.7, footY - 18);
+  ctx.lineTo(centerX + stemW * 0.7, footY - 18);
+  ctx.lineTo(centerX + stemW / 2, footY - 30);
+  ctx.closePath();
+  ctx.fill();
+
+  const footW = 160;
+  ctx.beginPath();
+  ctx.moveTo(centerX - footW / 2, footY);
+  ctx.quadraticCurveTo(centerX, footY + 24, centerX + footW / 2, footY);
+  ctx.quadraticCurveTo(centerX, footY + 10, centerX - footW / 2, footY);
+  ctx.closePath();
+  ctx.fillStyle = armColor;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,245,210,0.65)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // candle holder cups, drawn last so they sit on top of the arms
+  for (const p of positions) {
+    const cupW = p.isShamash ? 22 : 17;
+    ctx.fillStyle = armColor;
+    ctx.beginPath();
+    ctx.moveTo(p.x - cupW / 2, p.baseY - 6);
+    ctx.quadraticCurveTo(p.x - cupW / 2 - 3, p.baseY + 8, p.x, p.baseY + 10);
+    ctx.quadraticCurveTo(p.x + cupW / 2 + 3, p.baseY + 8, p.x + cupW / 2, p.baseY - 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,245,210,0.6)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawCandleWax(x, baseY, tipY, isShamash, lit) {
+  const r = (isShamash ? 12 : 9) / 2;
+  ctx.save();
+  const grad = ctx.createLinearGradient(x, baseY, x, tipY);
+  if (lit) {
+    grad.addColorStop(0, 'rgba(255,214,140,0.9)');
+    grad.addColorStop(1, 'rgba(255,241,214,0.98)');
+  } else {
+    grad.addColorStop(0, 'rgba(226,232,240,0.55)');
+    grad.addColorStop(1, 'rgba(248,250,252,0.75)');
+  }
+  ctx.fillStyle = grad;
+  ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(x - r, baseY);
+  ctx.lineTo(x - r, tipY + 3);
+  ctx.quadraticCurveTo(x - r, tipY - 2, x, tipY - 2);
+  ctx.quadraticCurveTo(x + r, tipY - 2, x + r, tipY + 3);
+  ctx.lineTo(x + r, baseY);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.strokeStyle = lit ? 'rgba(90,50,20,0.9)' : 'rgba(60,60,70,0.8)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x, tipY - 2);
+  ctx.lineTo(x, tipY - 9);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawFlameShape(x, y, h, w, hueShift, now, alpha = 1) {
+  const flick = 1 + Math.sin(now * 0.012 + x * 0.05) * 0.08 + Math.sin(now * 0.027 + y * 0.1) * 0.05;
+  const hh = h * flick, ww = w * flick;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(x, y);
+  ctx.shadowColor = `hsl(${30 + hueShift}, 100%, 60%)`;
+  ctx.shadowBlur = hh * 0.9;
+  ctx.fillStyle = `hsl(${18 + hueShift}, 95%, 55%)`;
+  ctx.beginPath();
+  ctx.moveTo(0, hh * 0.15);
+  ctx.bezierCurveTo(-ww * 0.55, hh * 0.05, -ww * 0.4, -hh * 0.55, 0, -hh);
+  ctx.bezierCurveTo(ww * 0.4, -hh * 0.55, ww * 0.55, hh * 0.05, 0, hh * 0.15);
+  ctx.closePath();
+  ctx.fill();
+  ctx.shadowBlur = hh * 0.5;
+  ctx.fillStyle = `hsl(${48 + hueShift}, 100%, 65%)`;
+  ctx.beginPath();
+  ctx.moveTo(0, hh * 0.05);
+  ctx.bezierCurveTo(-ww * 0.3, -hh * 0.05, -ww * 0.22, -hh * 0.62, 0, -hh * 0.78);
+  ctx.bezierCurveTo(ww * 0.22, -hh * 0.62, ww * 0.3, -hh * 0.05, 0, hh * 0.05);
+  ctx.closePath();
+  ctx.fill();
+  ctx.shadowBlur = hh * 0.3;
+  ctx.fillStyle = 'rgba(255,250,220,0.9)';
+  ctx.beginPath();
+  ctx.ellipse(0, -hh * 0.18, ww * 0.14, hh * 0.28, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function spawnFireParticle(x, y) {
+  const ang = -Math.PI / 2 + (Math.random() - 0.5) * 0.9;
+  const spd = 20 + Math.random() * 50;
+  particles.push({
+    x, y, vx: Math.cos(ang) * spd * 0.3, vy: Math.sin(ang) * spd - 30,
+    life: 0, maxLife: 0.4 + Math.random() * 0.5,
+    size: 3 + Math.random() * 5, hue: 15 + Math.random() * 35,
+    sat: 100, light: 60 + Math.random() * 20,
+  });
+}
+
+function spawnFireBurst(x, y, count) {
+  for (let i = 0; i < count; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const spd = 40 + Math.random() * 140;
+    particles.push({
+      x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 60,
+      life: 0, maxLife: 0.5 + Math.random() * 0.6,
+      size: 4 + Math.random() * 6, hue: 10 + Math.random() * 40,
+      sat: 100, light: 55 + Math.random() * 25,
+    });
+  }
+}
+
+function playChime(step) {
+  if (!audioCtx) return;
+  const t = audioCtx.currentTime;
+  const freq = 440 * Math.pow(2, step / 12);
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(freq, t);
+  gain.gain.setValueAtTime(0.001, t);
+  gain.gain.linearRampToValueAtTime(0.22, t + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+  osc.connect(gain).connect(audioCtx.destination);
+  osc.start(t);
+  osc.stop(t + 0.52);
+}
+
+function updateCandles(now, handPoints, layout, radiusMult = 1) {
+  let litBefore = candles.filter(c => c.lit).length;
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    if (c.lit) continue;
+    const p = layout.positions[i];
+    for (const [hx, hy] of handPoints) {
+      const dx = hx - p.x, dy = hy - (p.tipY - 6);
+      const r = (p.isShamash ? 58 : 48) * radiusMult;
+      if (dx * dx + dy * dy < r * r) {
+        c.lit = true;
+        spawnFireBurst(p.x, p.tipY - 6, 20);
+        playChime(litBefore);
+        litBefore++;
+        break;
+      }
+    }
+  }
+  if (litBefore === MENORAH_CANDLES && !menorahWinShown) {
+    menorahWinShown = true;
+    showWin('Happy Hanukkah!', '\u{1F54E} You lit every candle! \u{1F54E}', initCandles, '#fbbf24');
+  }
+}
+
+function drawHanukkah(pts, tips, dt, now) {
+  if (candles.length === 0) initCandles();
+  const layout = menorahLayout();
+  drawMenorahBody(layout);
+  for (let i = 0; i < candles.length; i++) {
+    const p = layout.positions[i];
+    drawCandleWax(p.x, p.baseY, p.tipY, p.isShamash, candles[i].lit);
+  }
+
+  const shoulderDist = (pts[L_SHOULDER] && pts[R_SHOULDER])
+    ? Math.hypot(pts[L_SHOULDER][0] - pts[R_SHOULDER][0], pts[L_SHOULDER][1] - pts[R_SHOULDER][1])
+    : 140;
+  const flameH = Math.min(Math.max(shoulderDist * 0.36, 44), 78);
+  const flameW = flameH * 0.62;
+
+  // the flame sits right on the palm (not an extrapolated "tip"), smoothed so it
+  // doesn't jitter around — kids can hold it however feels natural in an open hand.
+  // each wrist carries a confidence (0..1) that climbs fast while tracked and
+  // decays slower while lost: a real raised hand shows (and grows in) almost
+  // instantly, while a one-frame misdetection barely flickers instead of
+  // popping in at full size, and a brief dropout doesn't erase its position.
+  const CONF_STEP = 1 / 4, CONF_DECAY = 1 / 10;
+  const handPos = [];
+  const handConf = [];
+  [L_WRIST, R_WRIST].forEach((j, idx) => {
+    const target = pts[j];
+    if (!target) {
+      flameSeen[idx] = Math.max(flameSeen[idx] - CONF_DECAY, 0);
+    } else {
+      flameSeen[idx] = Math.min(flameSeen[idx] + CONF_STEP, 1);
+      if (!flamePos[idx]) flamePos[idx] = [target[0], target[1]];
+      else {
+        flamePos[idx][0] += (target[0] - flamePos[idx][0]) * 0.18;
+        flamePos[idx][1] += (target[1] - flamePos[idx][1]) * 0.18;
+      }
+    }
+    if (flameSeen[idx] > 0 && flamePos[idx]) {
+      handPos.push(flamePos[idx]);
+      handConf.push(flameSeen[idx]);
+    }
+  });
+
+  // bring both hands together and the two flames merge into one big one —
+  // hysteresis (a closer distance to merge than to split) keeps it from
+  // flickering between the two states while hands hover near the threshold.
+  if (handPos.length === 2) {
+    const dist = Math.hypot(handPos[0][0] - handPos[1][0], handPos[0][1] - handPos[1][1]);
+    if (!handsTogether && dist < flameW * 1.3) {
+      handsTogether = true;
+      spawnFireBurst((handPos[0][0] + handPos[1][0]) / 2, (handPos[0][1] + handPos[1][1]) / 2, 14);
+    } else if (handsTogether && dist > flameW * 2.4) {
+      handsTogether = false;
+    }
+  } else {
+    handsTogether = false;
+  }
+
+  const merged = handsTogether && handPos.length === 2;
+  const drawPoints = merged
+    ? [[(handPos[0][0] + handPos[1][0]) / 2, (handPos[0][1] + handPos[1][1]) / 2]]
+    : handPos;
+  const drawConf = merged ? [Math.min(handConf[0], handConf[1])] : handConf;
+  const sizeMult = merged ? 1.7 : 1;
+  const bigH = flameH * sizeMult, bigW = flameW * sizeMult;
+
+  // the hit-test point tracks near the flame's own tip, so lighting a candle
+  // matches what's actually touching it on screen.
+  const hitPoints = drawPoints.map(([x, y], i) => [x, y - bigH * drawConf[i] * 0.85]);
+  updateCandles(now, hitPoints, layout, merged ? 1.5 : 1);
+
+  for (let i = 0; i < candles.length; i++) {
+    if (!candles[i].lit) continue;
+    const p = layout.positions[i];
+    drawFlameShape(p.x, p.tipY - 6, p.isShamash ? 38 : 30, p.isShamash ? 22 : 17, 0, now);
+  }
+
+  drawPoints.forEach(([hx, hy], i) => {
+    const conf = drawConf[i];
+    const h = bigH * conf, w = bigW * conf;
+    if (Math.random() < (merged ? 0.85 : 0.6) * conf) spawnFireParticle(hx, hy - h * 0.3);
+    drawFlameShape(hx, hy, h, w, -4, now, conf);
+    drawGlowDot(hx, hy + 6, w * 0.45, `rgba(255,200,120,${0.5 * conf})`);
+  });
+}
+
 /* ---------- drawing helpers ---------- */
 function drawGlowDot(x, y, r, color) {
   ctx.save();
@@ -1402,6 +1733,8 @@ function frame(now) {
         drawPaint(pts, tips);
       } else if (mode === 'ocean') {
         drawOcean(pts, tips, dt, now);
+      } else if (mode === 'hanukkah') {
+        drawHanukkah(pts, tips, dt, now);
       }
     } else if (mode === 'bubbles') {
       drawBubbles();
@@ -1409,14 +1742,16 @@ function frame(now) {
       ctx.drawImage(paintCanvas, 0, 0, cssW, cssH);
     } else if (mode === 'ocean') {
       drawOcean({}, {}, dt, now);
+    } else if (mode === 'hanukkah') {
+      drawHanukkah({}, {}, dt, now);
     }
   }
 
-  if (mode === 'bubbles' || mode === 'sparkle' || mode === 'ocean') {
+  if (mode === 'bubbles' || mode === 'sparkle' || mode === 'ocean' || mode === 'hanukkah') {
     updateParticles(dt);
     drawParticles();
   }
-  if (mode === 'sparkle' || mode === 'bubbles' || mode === 'ocean') {
+  if (mode === 'sparkle' || mode === 'bubbles' || mode === 'ocean' || mode === 'hanukkah') {
     updateShockwaves(dt);
     drawShockwaves();
   }
@@ -1551,6 +1886,10 @@ async function startPlay() {
   hideWin();
   initFish();
   initBubbles();
+  initCandles();
+  flamePos = [null, null];
+  flameSeen = [0, 0];
+  handsTogether = false;
   resizeCanvas();
   delete hint.dataset.set;
 
